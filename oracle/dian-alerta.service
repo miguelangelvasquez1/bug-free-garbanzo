@@ -1,0 +1,17 @@
+[Unit]
+Description=Alerta de citas DIAN (videoatencion devoluciones)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USUARIO__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python -m dian_alerta
+# En el servidor no hay parlantes.
+Environment=SONIDO_LOCAL=0
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target

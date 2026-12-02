@@ -1,0 +1,174 @@
+"""Pruebas sin red: py -m unittest discover -s tests"""
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from dian_alerta import monitor as mon
+from dian_alerta.analisis import Tramite, ciudad_de, coincide, tramites_abiertos
+from dian_alerta.cliente import Bloqueado, ClienteDian, ErrorDian, FormatoCambiado
+from dian_alerta.config import Config
+
+SIN_CUPO = {"Encontrado": False, "DetalleAdicional": "manejadorNoEncontroColas", "ObjetosEncontrados": None}
+
+
+def con_cupo(*nombres):
+    return {"Encontrado": True, "DetalleAdicional": "manejadorEncontroColas",
+            "ObjetosEncontrados": [[{"IdEspecialidad": 900 + i, "Nombre": n} for i, n in enumerate(nombres)]]}
+
+
+MED = "“Medellín - Solicitud de devolución y/o compensación persona natural”"
+CALI = "“Cali - Solicitud de devolución y/o compensación Vehículos eléctricos o Híbridos persona natural”"
+BOG = "“Bogotá D.C. - Solicitud de devolución persona natural”"
+PASTO = "“Pasto - Solicitud de devolución persona natural”"
+
+
+class TestAnalisis(unittest.TestCase):
+    def test_ciudad(self):
+        self.assertEqual(ciudad_de(MED), "medellin")
+        self.assertEqual(ciudad_de(BOG), "bogota")
+        self.assertEqual(ciudad_de("Inscripción RUT persona natural"), "")
+
+    def test_sin_cupo(self):
+        self.assertEqual(tramites_abiertos(SIN_CUPO), [])
+
+    def test_con_cupo(self):
+        lista = tramites_abiertos(con_cupo(MED, CALI))
+        self.assertEqual([t.ciudad for t in lista], ["medellin", "cali"])
+        self.assertFalse(lista[0].nombre.startswith("“"))
+
+    def test_formato_raro(self):
+        with self.assertRaises(FormatoCambiado):
+            tramites_abiertos({"Encontrado": False, "DetalleAdicional": "otraCosa"})
+        with self.assertRaises(FormatoCambiado):
+            tramites_abiertos({"Encontrado": True, "DetalleAdicional": "manejadorEncontroColas",
+                               "ObjetosEncontrados": [[]]})
+
+    def test_filtros(self):
+        med, cali, pasto = tramites_abiertos(con_cupo(MED, CALI, PASTO))
+        ciudades = ["Medellin", "Bogotá", "cali"]
+        self.assertTrue(coincide(med, ciudades, []))
+        self.assertTrue(coincide(cali, ciudades, []))
+        self.assertFalse(coincide(pasto, ciudades, []))
+        self.assertTrue(coincide(pasto, [], []))                      # vacío = todas
+        self.assertTrue(coincide(cali, ciudades, ["vehiculos"]))
+        self.assertFalse(coincide(med, ciudades, ["vehiculos"]))
+        self.assertFalse(coincide(Tramite("1", "Medellín Norte - x", "medellin norte"), ["medellin"], []))
+
+
+class FalsoCliente:
+    def __init__(self, respuestas):
+        self.respuestas = list(respuestas)
+        self.ultima_latencia = 0.1
+        self.reinicios = 0
+        self.tokens = 0
+
+    def consultar_tramites(self, *a):
+        r = self.respuestas.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    def reiniciar(self):
+        self.reinicios += 1
+
+    def reiniciar_token(self):
+        self.tokens += 1
+
+
+class TestMonitor(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = Config(telegram_token="x", telegram_chats=["1"], tipo_persona="1", tipo_atencion="2",
+                          categoria="13", ciudades=["medellin", "bogota", "cali", "bucaramanga"],
+                          filtro_tramite=[], realerta_seg=0, max_realertas=2, fallos_antes_de_avisar=3,
+                          hora_resumen=7, sonido_local=False, callmebot_usuario="",
+                          db=Path(self.tmp.name) / "h.sqlite3", logs=Path(self.tmp.name))
+        self.m = mon.Monitor(self.cfg)
+        self.enviados = []
+        self.m.telegram.enviar = lambda texto, silencioso=False: self.enviados.append((texto, silencioso)) or True
+
+    def tearDown(self):
+        self.m.hist.db.close()
+        self.tmp.cleanup()
+
+    def correr(self, *respuestas):
+        self.m.cliente = FalsoCliente(respuestas)
+        return [self.m.consultar() for _ in respuestas]
+
+    def test_apertura_avisa_una_vez_y_recuerda(self):
+        self.cfg = self.cfg.__class__(**{**self.cfg.__dict__, "realerta_seg": 3600})
+        self.m.cfg = self.cfg
+        self.correr(SIN_CUPO, con_cupo(MED), con_cupo(MED), SIN_CUPO)
+        alertas = [t for t, s in self.enviados if "CITAS DISPONIBLES" in t]
+        self.assertEqual(len(alertas), 1)
+        self.assertIn("Medellín", alertas[0])
+        self.assertTrue(any("Se cerró" in t and s for t, s in self.enviados))
+
+    def test_recordatorios_limitados(self):
+        self.correr(con_cupo(MED), *[con_cupo(MED)] * 5)
+        self.assertEqual(sum("SIGUEN ABIERTAS" in t for t, _ in self.enviados), 2)
+
+    def test_otra_ciudad_no_avisa_pero_activa_rafaga(self):
+        esperas = self.correr(con_cupo(PASTO))
+        self.assertFalse(any("CITAS DISPONIBLES" in t for t, _ in self.enviados))
+        self.assertLessEqual(esperas[0], 12)
+        filas = self.m.hist.db.execute("SELECT ciudad, interesa FROM aperturas").fetchall()
+        self.assertEqual(filas, [("pasto", 0)])
+
+    def test_varias_ciudades_en_un_mensaje(self):
+        self.correr(con_cupo(MED, CALI, BOG))
+        alertas = [t for t, _ in self.enviados if "CITAS DISPONIBLES" in t]
+        self.assertEqual(len(alertas), 1)
+        for c in ("Medellín", "Cali", "Bogotá"):
+            self.assertIn(c, alertas[0])
+
+    def test_fallos_avisan_y_recuperacion(self):
+        with mock.patch.object(mon, "ESPERA_BLOQUEO", 1):
+            self.correr(Bloqueado("429"), Bloqueado("429"), Bloqueado("429"), Bloqueado("429"), SIN_CUPO)
+        self.assertEqual(sum("consultas fallidas" in t for t, _ in self.enviados), 1)
+        self.assertTrue(any("se recuperó" in t for t, _ in self.enviados))
+
+    def test_fallo_leve_conserva_la_sesion(self):
+        self.correr(ErrorDian("x"), ErrorDian("x"), SIN_CUPO)
+        self.assertEqual((self.m.cliente.tokens, self.m.cliente.reinicios), (2, 0))
+        self.correr(ErrorDian("x"), ErrorDian("x"), ErrorDian("x"))
+        self.assertEqual((self.m.cliente.tokens, self.m.cliente.reinicios), (2, 1))
+
+    def test_bloqueo_reinicia_la_sesion(self):
+        with mock.patch.object(mon, "ESPERA_BLOQUEO", 1):
+            self.correr(Bloqueado("429"))
+        self.assertEqual(self.m.cliente.reinicios, 1)
+
+    def test_formato_cambiado_avisa_una_vez(self):
+        malo = {"Encontrado": False, "DetalleAdicional": "raro"}
+        self.correr(malo, malo, SIN_CUPO)
+        self.assertEqual(sum("cambió de formato" in t for t, _ in self.enviados), 1)
+
+
+class TestCacheConfig(unittest.TestCase):
+    def test_usa_cache_si_la_dian_no_entrega_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d) / "config.json"
+            c = ClienteDian(cache_config=ruta)
+            with mock.patch.object(c, "_configuracion_una_vez", return_value={"k": 1}):
+                self.assertEqual(c._configuracion(), {"k": 1})
+            self.assertTrue(ruta.exists())
+
+            c2 = ClienteDian(cache_config=ruta)
+            with mock.patch.object(c2, "_configuracion_una_vez", side_effect=ErrorDian("BrochaJson")), \
+                    mock.patch("dian_alerta.cliente.time.sleep"):
+                self.assertEqual(c2._configuracion(), {"k": 1})
+            self.assertTrue(c2._config_de_cache)
+
+    def test_sin_cache_propaga_el_error(self):
+        c = ClienteDian()
+        with mock.patch.object(c, "_configuracion_una_vez", side_effect=ErrorDian("BrochaJson")), \
+                mock.patch("dian_alerta.cliente.time.sleep"):
+            with self.assertRaises(ErrorDian):
+                c._configuracion()
+
+
+if __name__ == "__main__":
+    unittest.main()
