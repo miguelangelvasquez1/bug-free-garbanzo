@@ -1,6 +1,7 @@
 """Historial en SQLite: cada consulta y cada apertura, para aprender cuándo libera cupos la DIAN."""
 import sqlite3
-from collections import Counter
+import statistics
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from .cadencia import BOGOTA
@@ -21,7 +22,8 @@ DIAS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
 class Historial:
     def __init__(self, ruta):
         ruta.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(ruta)
+        # Varias sesiones consultan en hilos; el monitor serializa el acceso con un lock.
+        self.db = sqlite3.connect(ruta, check_same_thread=False)
         self.db.executescript(ESQUEMA)
 
     def consulta(self, t, estado, abiertos=None, latencia=None, error=None):
@@ -44,6 +46,18 @@ class Historial:
         """Al arrancar: aperturas que quedaron sin cierre (el programa se detuvo)."""
         self.db.execute("UPDATE aperturas SET cerrado='?' WHERE cerrado IS NULL")
         self.db.commit()
+
+    def duraciones_tipicas(self, desde, minimo=1):
+        """Mediana (minutos) de cuánto duran abiertas las citas de cada ciudad."""
+        filas = self.db.execute(
+            "SELECT ciudad, abierto, cerrado FROM aperturas "
+            "WHERE abierto>=? AND cerrado IS NOT NULL AND cerrado!='?'",
+            (desde.isoformat(timespec="seconds"),)).fetchall()
+        por_ciudad = defaultdict(list)
+        for ciudad, abierto, cerrado in filas:
+            seg = (datetime.fromisoformat(cerrado) - datetime.fromisoformat(abierto)).total_seconds()
+            por_ciudad[ciudad or ""].append(seg / 60)
+        return {c: statistics.median(d) for c, d in por_ciudad.items() if len(d) >= minimo}
 
     def resumen_desde(self, desde):
         d = desde.isoformat(timespec="seconds")

@@ -1,8 +1,13 @@
 """Cada cuánto consultar, según día y hora de Bogotá.
 
-Patrón observado por otros monitores (oct-nov 2026): los cupos de devoluciones se abren
-en días hábiles entre ~6:15 y ~16:40, con más frecuencia los viernes, y suelen durar
-alrededor de UN MINUTO. Por eso en horario hábil se consulta cada 20-25 s.
+Historial propio (27-nov a 2-dic 2026): las aperturas llegan en oleadas entre ~6:30 y ~12:30
+en días hábiles. Bogotá y Medellín duran 20-40 s; Cali, Bucaramanga y otras, de 1 a 20 min.
+La DIAN tarda ~9 s de media en responder (a veces 50 s), así que una sola sesión no puede
+mirar más seguido que eso: el monitor usa varias sesiones escalonadas.
+
+Aquí se define el intervalo EFECTIVO (entre consultas de todas las sesiones juntas).
+Cada sesión consulta cada `intervalo × sesiones`, medido desde el INICIO de su consulta
+anterior, de modo que la latencia de la DIAN no alarga el ciclo.
 Ajusta estas franjas con lo que registre tu propio historial (`py -m dian_alerta reporte`).
 """
 import random
@@ -10,8 +15,11 @@ from datetime import datetime, timedelta, timezone
 
 BOGOTA = timezone(timedelta(hours=-5))  # Colombia no tiene horario de verano
 
-INTERVALO_RAFAGA = 10      # segundos, justo después de ver una apertura
+INTERVALO_RAFAGA = 5       # segundos (efectivo), justo después de ver una apertura
 DURACION_RAFAGA = 10 * 60  # la DIAN suele abrir ciudades en oleadas
+# Una sesión que pasa más de ~20 min sin consultar puede caducar, y abrir sesión nueva
+# a veces es imposible por horas ('BrochaJson'). Ninguna sesión espera más que esto.
+MAX_PERIODO_SESION = 600
 
 
 def ahora():
@@ -28,14 +36,25 @@ def intervalo_base(t):
     if dia >= 5:
         return 600
     if entre(6, 0, 17, 0):
-        return 20 if dia == 4 else 25
+        return 7 if dia == 4 else 8
     if entre(17, 0, 19, 0):
-        return 60
+        return 30
     if entre(5, 30, 6, 0) or entre(19, 0, 21, 0):
-        return 180
+        return 120
     return 600
 
 
 def intervalo(t, en_rafaga=False):
-    base = min(intervalo_base(t), INTERVALO_RAFAGA) if en_rafaga else intervalo_base(t)
-    return base * random.uniform(0.8, 1.2)
+    """Intervalo efectivo (todas las sesiones juntas), sin azar."""
+    base = intervalo_base(t)
+    return min(base, INTERVALO_RAFAGA) if en_rafaga else base
+
+
+def periodo_sesion(efectivo, sesiones):
+    """Cada cuánto consulta UNA sesión para lograr el intervalo efectivo entre todas."""
+    return max(efectivo, min(efectivo * sesiones, MAX_PERIODO_SESION))
+
+
+def azar():
+    """Factor ±20 % para no consultar con un ritmo exacto."""
+    return random.uniform(0.8, 1.2)

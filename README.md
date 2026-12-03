@@ -6,24 +6,28 @@ citas de **Persona Natural → Videoatención → Devoluciones** en las ciudades
 
 - **Solo avisa; no reserva.** La reserva tiene reCAPTCHA y la haces tú.
 - Una sola consulta trae **todas las ciudades**, así que vigilar muchas no genera más tráfico.
-- Los cupos suelen durar **~1 minuto**. En horario hábil (6:00–17:00) consulta cada 20–25 s, cada 20 s los viernes,
-  y cada 10 s durante 10 min después de ver cualquier apertura, porque la DIAN abre ciudades en oleadas.
-- Guarda un **historial** de cada apertura para que aprendas cuándo libera cupos la DIAN.
+- Los cupos duran poco: **Bogotá y Medellín 20–40 s**; Cali, Bucaramanga y otras, de 1 a 20 min.
+  La DIAN tarda ~9 s en responder cada consulta, así que el monitor usa **3 sesiones escalonadas** (`SESIONES`)
+  para mirar cada ~8 s en horario hábil sin esperar a que termine la consulta anterior.
+- Guarda un **historial** de cada apertura para que aprendas cuándo libera cupos la DIAN, y lo usa para
+  decirte en cada alerta cuánto suele durar cada ciudad (la que más dura va primero).
 
-### Cada cuánto consulta (hora de Bogotá)
+### Cada cuánto consulta (hora de Bogotá, entre todas las sesiones)
 
 | Franja | Intervalo aproximado |
 |---|---|
-| Lunes a jueves, 6:00–17:00 | ~25 s |
-| Viernes, 6:00–17:00 | ~20 s |
-| 10 min después de ver cualquier apertura | ~10 s |
-| Días hábiles, 17:00–19:00 | ~1 min |
-| Días hábiles, 5:30–6:00 y 19:00–21:00 | ~3 min |
-| Noches y fines de semana | ~10 min |
+| Lunes a jueves, 6:00–17:00 | ~8 s |
+| Viernes, 6:00–17:00 | ~7 s |
+| 10 min después de ver cualquier apertura | ~5 s |
+| Días hábiles, 17:00–19:00 | ~30 s |
+| Días hábiles, 5:30–6:00 y 19:00–21:00 | ~2 min |
+| Noches y fines de semana | ~3–10 min |
 
-Cada intervalo varía ±20 % al azar. En la terminal (o en `journalctl` en el servidor) aparece una línea
-`consulta ok · N trámite(s) con cupo` por cada consulta, así que de noche es normal no ver nada durante
-varios minutos. Las franjas se ajustan en `dian_alerta/cadencia.py`.
+Cada sesión consulta cada `intervalo × sesiones` (máx. 10 min), contado desde el **inicio** de su consulta
+anterior, ±20 % al azar. En horario hábil son ~7–8 consultas por minuto en total. Si la DIAN bloquea
+una sesión (403/429), se pausan todas 15 min. En la terminal (o en `journalctl`) aparece una línea
+`[s1] consulta ok · N trámite(s) con cupo` por consulta; "descartada" significa que llegó después de una
+más nueva y no se tuvo en cuenta. Las franjas se ajustan en `dian_alerta/cadencia.py`.
 
 ## 1. Crear el bot de Telegram (5 min)
 
@@ -68,7 +72,8 @@ Otros comandos:
 
 ## Mensajes que recibirás
 
-- 🚨 **¡CITAS DISPONIBLES!**: ciudad y trámite, con el enlace. Repite ⏰ cada 3 min (máx. 3) si sigue abierto.
+- 🚨 **¡CITAS DISPONIBLES!**: ciudad, trámite y cuánto suele durar, ordenadas de la que más dura a la que menos,
+  con el enlace y cuánto tardó la DIAN en responder. Repite ⏰ cada 3 min (máx. 3) si sigue abierto.
 - 🔒 Se cerró (silencioso): cuánto duró, útil para medir lo rápido que hay que ser.
 - ☀️ Resumen diario a las 7:00 (silencioso): confirma que el monitor está vivo.
 - ⚠️ Problemas: 5 consultas fallidas seguidas, bloqueo de la DIAN o cambio de formato.

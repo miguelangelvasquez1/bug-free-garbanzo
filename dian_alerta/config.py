@@ -51,6 +51,7 @@ class Config:
     hora_resumen: int
     sonido_local: bool
     callmebot_usuario: str  # opcional: llamada de Telegram vía CallMeBot (@usuario)
+    sesiones: int           # sesiones de consulta escalonadas (1 = una sola, como antes)
     db: Path
     logs: Path
 
@@ -71,6 +72,7 @@ class Config:
             hora_resumen=int(_env("HORA_RESUMEN", "7")),
             sonido_local=_flag("SONIDO_LOCAL", True),
             callmebot_usuario=_env("CALLMEBOT_USUARIO"),
+            sesiones=max(1, min(int(_env("SESIONES", "3")), 5)),
             db=Path(_env("DB", str(RAIZ / "datos" / "historial.sqlite3"))),
             logs=Path(_env("LOGS", str(RAIZ / "logs"))),
         )

@@ -49,9 +49,13 @@ class Telegram:
         return r.json().get("result", [])
 
 
-def llamar_callmebot(usuario, texto):
-    """Llamada de voz por Telegram vía CallMeBot. Hay que autorizar el bot antes (ver README)."""
+def llamar_callmebot(usuario, texto, en_segundo_plano=False):
+    """Llamada de voz por Telegram vía CallMeBot. Hay que autorizar el bot antes (ver README).
+    CallMeBot puede tardar hasta 30 s en responder: en el monitor va en segundo plano."""
     if not usuario:
+        return
+    if en_segundo_plano:
+        threading.Thread(target=llamar_callmebot, args=(usuario, texto), daemon=True).start()
         return
     try:
         url = ("https://api.callmebot.com/start.php?source=web"
